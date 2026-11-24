@@ -158,10 +158,12 @@ Role = the human job title each agent stands in for.
   dev; connector calls replace the reads in prod (same shape).
 - **Human roster**: `marketing_manager_human`, `legal_reviewer_human`,
   `cmo_human` — default human interface (the Studio Inbox). Nothing is
-  published or approved on silence: on leafmesh 2.4.486 a review nobody
-  answers in time closes its card and the case records that no reply
-  came; each seat declares `fallback_response: held_for_review` as the
-  intended timeout answer.
+  published or approved on silence. Each seat is `chain` with a
+  `reply_reader` (`gpt-4o-mini`) that turns the typed reply into a
+  `verdict` (`approve` / `revise` / `hold`, or `answer` back to only the
+  agent that asked). When a review is not answered in time, the seat's
+  `fallback_response` (`verdict: hold`, `held_for_review`) goes through
+  its routes like any reply and lands in the audit log.
 
 ## Entry points
 
@@ -192,7 +194,8 @@ debug entries to each non-human, non-terminal agent.
   compliance gate AND a human approval; it reads from the pre-gate
   stash, never LLM context, and fails closed.
 - **Silence never publishes** — manager (8h), legal (24h) and CMO (8h):
-  a review nobody answers closes its card; nothing is published or
+  a review nobody answers ends in its default `hold`, recorded in the
+  audit log; nothing is published or
   approved and nobody is chased automatically. `operator_ids`
   left unset → tasks land in the shared Studio inbox (a placeholder
   email would make them invisible).
@@ -210,7 +213,7 @@ debug entries to each non-human, non-terminal agent.
 ## Configuration pointer
 
 Three tiers — see README "Configuration": Tier 1 boot
-(`LEAFMESH_LICENSE_KEY`, `LEAFMESH_ENV_TOKEN`, `OPENAI_API_KEY`;
+(`LEAFMESH_ENV_TOKEN`, `OPENAI_API_KEY`;
 `ANTHROPIC_API_KEY` optional for `social_media_agent` + Summarizer),
 Tier 2 host + escalation adapters (Redis, `SLACK_MARKETING_CHANNEL`,
 vault connection `escalation_webhook` for the commented webhook target; Slack

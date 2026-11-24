@@ -16,7 +16,7 @@ be able to waive, plus the HITL bridge.
       The LLM may RAISE a flag; it can never LOWER one below this floor.
       THEN it stashes the reviewed campaign context keyed by session so
       the fail-closed publisher (and the audit sink) can recover exactly
-      what was approved after the human gate — the SDK resumes that chain
+      what was approved after the human step — the SDK resumes that chain
       with only human-response meta fields, not the in-flight payload.
 
 Narrative judgment (briefing wording, score nuance) still lives in the
@@ -152,7 +152,7 @@ async def enforce_compliance_floor(result: dict, ctx: Any) -> dict[str, Any]:
         result["approved_for_publish"] = False
 
     # Stash the reviewed campaign context keyed by session — the bridge
-    # across the human gate for the fail-closed publisher + audit sink.
+    # across the human step for the fail-closed publisher + audit sink.
     session_id = (carried.get("session_id")
                   or resolve_session_id(ctx if isinstance(ctx, dict) else {}, {}))
     stash_put(session_id, {

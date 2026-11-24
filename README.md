@@ -34,7 +34,7 @@ per channel) and `visual_briefer_agent` (per-channel creative briefs +
 DALL·E prompts) in parallel. Both feed `compliance_reviewer_agent`,
 which scores brand safety, catches the comparative claim, sets
 `requires_legal_review = true`, and — because the verdict is about to
-cross a **human gate** — its Python micro-module stashes the reviewed
+cross a **human step** — its Python micro-module stashes the reviewed
 campaign context keyed by session. The flow routes to
 `legal_reviewer_human`. Legal confirms the claim is defensible and
 approves; routing passes to `marketing_manager_human`, who gives the
@@ -80,7 +80,7 @@ Three tiers, grounded in `env` + the team's configuration.
 
 | Var | Required | What it does |
 |---|---|---|
-| `LEAFMESH_LICENSE_KEY` | **required** | Starts the SDK; `start()` aborts without it |
+| `LEAFMESH_LICENSE_KEY` | first start | Not kept in `.env`: `create-leafmesh --start` (or `--load`) asks for it once at the first start to sign this environment in (leafmesh 2.4.538+) |
 | `LEAFMESH_ENV_TOKEN` | **required** | Per-environment telemetry token (dev/staging/prod) |
 | `OPENAI_API_KEY` | **required** | Primary LLM provider — every `gpt-4o-mini` agent |
 | `ANTHROPIC_API_KEY` | optional | `claude-sonnet-4-6` powers `social_media_agent`; also the BuiltIn Summarizer narration |
@@ -141,7 +141,7 @@ them. Enterprise state lives in YOUR systems, not template SQLite.
   scans the actual copy: a banned-claim hit forces
   `approved_for_publish=false`, a legal-trigger / regulated-industry hit
   forces `requires_legal_review=true` — THEN stashes the reviewed
-  campaign payload keyed by session before the human gate.
+  campaign payload keyed by session before the human step.
 - `brand_guardian_agent.py` — `@chain enforce_crisis_floor`: crisis mode
   forces `requires_cmo_action=true` (a crisis ALWAYS reaches the CMO);
   the severe-negative-spike rule is recomputed from the rollups, not
@@ -149,7 +149,7 @@ them. Enterprise state lives in YOUR systems, not template SQLite.
 
 **Actuators / sinks (Python required):**
 
-- `publisher_agent.py` — outward, paid actuator behind the human gate.
+- `publisher_agent.py` — outward, paid actuator behind the human step.
   FAILS CLOSED: reads the approved campaign payload from the pre-gate
   session stash only, never from LLM context.
 - `marketing_audit_logger_agent.py` — hash-chained WORM audit terminus.
@@ -221,9 +221,9 @@ Role = the human job title each agent stands in for.
 | `brand_guardian_agent` | Brand & PR crisis lead | Judges brand-sentiment rollups + drafts crisis response + holding statement; `@chain` crisis floor forces CMO on every crisis, recomputes the severe-spike rule, forces legal on regulatory/data-breach | → cmo (`requires_cmo_action`), → legal (regulatory/data-breach), → marketing_manager (campaign-tied signal below CMO floor) |
 | `social_media_agent` | Social media manager | Drafts per-platform native variants + proposes posting slots (schedule mode); classifies + triages replies (triage mode) | → copywriter (rewrite needed), → brand_guardian (crisis-grade replies), → audit (proposals for your scheduler / clean triage) |
 | `aeo_geo_optimiser_agent` | AEO/GEO content optimiser | Scores pages for AI-answer-engine pickup against a full rubric; recommends issue-specific rewrites | → copywriter (rewrites needed), → audit |
-| `marketing_manager_human` | Marketing manager | Final campaign approval (8-hour window), pause decisions on a live campaign, performance reviews | → publisher (approve), → copywriter (revise), → audit (hold or any other reply); no answer in 8h → card closes, nothing published |
-| `legal_reviewer_human` | Legal counsel | Reviews regulated claims, comparative copy, disclaimers (24-hour window — one business day) | → coordinator → marketing manager (approve), → copywriter (revise), → audit (hold or any other reply); no answer in 24h → card closes, nothing published |
-| `cmo_human` | Chief Marketing Officer | Budgets over the $50K ceiling, brand crises, severe sentiment spikes; receives the Manager's error alerts (8-hour window) | → campaign_strategist (approve / revise), → audit (hold, crisis_active or any other reply); no answer in 8h → card closes, nothing approved |
+| `marketing_manager_human` | Marketing manager | Final campaign approval (8-hour window), pause decisions on a live campaign, performance reviews | → publisher (approve), → copywriter (revise), → audit (hold); `answer` → only the agent that asked; no answer in 8h → default `hold` → audit, nothing published |
+| `legal_reviewer_human` | Legal counsel | Reviews regulated claims, comparative copy, disclaimers (24-hour window — one business day) | → coordinator → marketing manager (approve), → copywriter (revise), → audit (hold); `answer` → only the agent that asked; no answer in 24h → default `hold` → audit, nothing published |
+| `cmo_human` | Chief Marketing Officer | Budgets over the $50K ceiling, brand crises, severe sentiment spikes; receives the Manager's error alerts (8-hour window) | → campaign_strategist (approve / revise), → audit (hold); `answer` → only the agent that asked; no answer in 8h → default `hold` → audit, nothing approved |
 | `marketing_audit_logger_agent` | Compliance / audit recorder | Writes the hash-chained WORM record at every flow terminus | (terminus) |
 
 ## Quick start
@@ -263,7 +263,7 @@ curl -X POST http://127.0.0.1:18820/api/mesh/request \
   }'
 ```
 
-Any human gate the brief reaches (marketing manager, legal reviewer, CMO) lands
+Any human step the brief reaches (marketing manager, legal reviewer, CMO) lands
 in **Studio → Inbox** — answer it there.
 
 ## Entry points (Rule 1)
@@ -322,12 +322,16 @@ a known shape.
 - **Default-deny review** — compliance approves only with zero flagged
   claims, no protected-attribute risk, and brand-safety score ≥ 0.6;
   any high/critical/severe claim forces legal review
-- **Silence never publishes** — on leafmesh 2.4.486 a review nobody
-  answers in time (manager 8h, legal 24h, CMO 8h) closes its Inbox card
-  and the case records that no reply came. Nothing is published or
-  approved, and nobody is chased automatically. Each seat still declares
-  `fallback_response: held_for_review` (→ audit) as the intended timeout
-  answer.
+- **Replies are typed, then read** — the Inbox has no buttons. The
+  reviewer types a reply and a small reply reader (`gpt-4o-mini`) turns
+  it into a `verdict`: `approve`, `revise` or `hold`, or `answer` when
+  they answered an agent's question (it goes back to only that agent).
+  Anything that is not a clear decision reads as `hold`.
+- **Silence never publishes** — when a review nobody answers in time
+  (manager 8h, legal 24h, CMO 8h) runs out, the seat's
+  `fallback_response` (`verdict: hold`, `held_for_review`) goes through
+  its routes like any reply and is recorded in the audit log. Nothing is
+  published or approved, and nobody is chased automatically.
 - **Publish once** — the publisher refuses a campaign the ledger already
   shows as live, so a repeated approval never doubles the spend
 - **Crisis always lands on the CMO desk** — `requires_cmo_action` is
@@ -336,9 +340,10 @@ a known shape.
   marketing manager so the live campaign can be paused
 - **Hash-chained WORM audit** — every flow terminus writes a SHA-256
   chained record to `logs/marketing_audit.jsonl`
-- **Narration over hidden code** — soft routing ("angry replies →
-  crisis path") is declared on the agents as `narration:` blocks the
-  Summarizer reads — visible in YAML, not buried in Python
+- **Narration over hidden code** — soft hints ("angry replies →
+  crisis path") are declared on the agents as `narration:` blocks the
+  Manager reads when it judges each hand-off — visible in YAML, not buried
+  in Python. The routes themselves are `can_call` conditions.
 
 ## Tests
 

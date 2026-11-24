@@ -361,7 +361,7 @@ def already_published(campaign_id: str) -> bool:
 
 def put_approved_campaign(campaign_id: str, pack: dict[str, Any]) -> None:
     """Dev-store recovery mirror — the finisher's last-resort read after the
-    HITL gate when the in-process stash is cold (e.g. a restart)."""
+    Human step when the in-process stash is cold (e.g. a restart)."""
     if not campaign_id:
         return
     with _LOCK:

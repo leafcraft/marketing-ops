@@ -1,7 +1,7 @@
 """campaign_coordinator_agent — Campaign Coordinator (the case owner).
 
 auto_discover matches `campaign_coordinator_agent`. The coordinator opens the
-case on any brief, keeps live status, and SEQUENCES the human gates so no two
+case on any brief, keeps live status, and SEQUENCES the human steps so no two
 human members are ever wired directly to each other (legal-cleared -> the
 coordinator -> the marketing manager). It never plans, drafts, reviews, or
 publishes.
@@ -14,7 +14,7 @@ Routing must not be hallucinated, so the module owns it:
       compliance to the approval step.
 
   @compose — forwards the raw brief to the strategist on open_case, and recovers
-      the reviewed campaign from the pre-gate session stash for the manager gate
+      the reviewed campaign from the pre-gate session stash for the manager step
       (the SDK resumes a HITL chain with only human-response meta fields).
 """
 from __future__ import annotations
@@ -63,7 +63,7 @@ def _original_payload(input_data: dict[str, Any]) -> dict[str, Any]:
     the flat trigger fields (minus transport/meta)."""
     if isinstance(input_data.get("payload"), dict) and input_data["payload"]:
         return dict(input_data["payload"])
-    meta = {"session_id", "sessionId", "from_agent", "human_message",
+    meta = {"session_id", "sessionId", "from_agent", "human_message", "verdict",
             "human_decision", "human_initiated", "original_webhook_data",
             "upstream_yields", "timestamp", "source_agent"}
     return {k: v for k, v in input_data.items() if k not in meta}
@@ -149,8 +149,10 @@ async def campaign_coordinator_agent(llm_response: Any, input_data: dict, contex
 
     # Carry routing signals + recovery keys to the @chain floor / @compose
     # shapers (popped or ignored in yields; the coordinator does not enforce_yields).
-    out["_from_agent"] = str(input_data.get("from_agent") or "")
-    out["_human_message"] = str(input_data.get("human_message") or "")
+    # Since 2.4.528 a seat's reply names the seat in `source_agent` (from_agent
+    # is the agent that asked it) and its reply_reader's reading in `verdict`.
+    out["_from_agent"] = str(input_data.get("source_agent") or input_data.get("from_agent") or "")
+    out["_human_message"] = str(input_data.get("verdict") or input_data.get("human_message") or "")
     out["_session_id"] = resolve_session_id(input_data, context)
     out["_payload"] = _original_payload(input_data)
     return out
