@@ -7,9 +7,11 @@
 # moves and brand crises run alongside.
 #
 # The pod is a TEAM, not a pipeline (Rule 1). A coordinator owns the case; the
-# Manager SUPERVISES and escalates stalls/violations; every wire is conditional;
-# every human gate DEFAULT-DENIES on silence; the FINISHER (publisher) produces
-# the real artifact and fails closed; the WORM sink is the terminus. Systems
+# Manager SUPERVISES (it raises hard or repeated errors to the CMO and alerts on
+# contract violations); every wire is conditional; nothing is published or
+# approved on silence (a review nobody answers sends the seat's hold
+# fallback into the audit log); the FINISHER (publisher) produces the real
+# artifact and fails closed; the WORM sink is the terminus. Systems
 # (GA4/Amplitude/Looker, Marketo/HubSpot, Brandwatch, Meta/LinkedIn/ESP) are
 # TOOLS inside agents, never members.
 #
@@ -18,23 +20,12 @@
 # Gotchas:          .claude/skills/leafmesh/nuances-and-gotchas.md
 
 name: "marketing-ops"
+description: "A marketing team that turns a brief into strategy, copy and visuals, checks compliance, publishes after human approval and reports performance, for marketing departments."
 version: "1.0.0"
 architecture: "managed_mesh"
 environment: "development"
 debug: true
 log_level: "INFO"
-
-persistence:
-  backend: redis
-  redis:
-    host: "${REDIS_HOST:localhost}"
-    port: ${REDIS_PORT:6379}
-    db: 0
-    password: "${REDIS_PASSWORD:}"
-    auto_storage: true
-    decode_responses: true
-    default_ttl: 86400
-    session_ttl: 604800
 
 auto_discover:
   directory: "./agency"
@@ -46,7 +37,6 @@ auto_discover:
 # ═══════════════════════════════════════════════════════════════════
 manager:
   model: "gpt-4o-mini"
-  domain: "generic"
   can_intervene: true
 
   prompt: |
@@ -79,50 +69,54 @@ manager:
     enabled: true
     groupName: "marketing_runbook"
 
-  # Command Center — the business KPI board designs ITSELF from what the agents
-  # actually yield + the tools they run (never hand-written metrics). It reads
-  # in business language because the yields are in business language
-  # (campaign_id, budget_cents, published_channels, revenue_attributed_cents).
-  command_center:
-    enabled: true
-    design_after_runs: 3
-    max_metrics: 24
-
   escalation:
     targets:
       - type: "human_agent"
         agent: "cmo_human"
-      - type: "webhook"
-        url: "${PAGER_WEBHOOK:https://events.pagerduty.com/v2/enqueue}"
-        method: "POST"
-        headers:
-          Content-Type: "application/json"
-        payload_template:
-          incident_id: "{{campaign_id}}"
-          severity: "{{severity}}"
-          message: "{{message}}"
-          session_id: "{{session_id}}"
-      - type: "channel"
-        provider: "slack"
-        channel_id: "${SLACK_MARKETING_CHANNEL:}"
-        message_template: "[marketing] {{message}} — campaign {{campaign_id}}"
+      # Webhook escalation (e.g. PagerDuty): create the vault connection
+      # 'escalation_webhook' (an "Add custom" record on the Infrastructure
+      # page, service type 'Outbound webhook'), then uncomment — here before the
+      # first start, in Studio's YAML editor after it (applies live, no restart).
+      # - type: "webhook"
+        # connection: escalation_webhook   # vault connection holds the URL + headers
+        # method: "POST"
+        # payload_template:
+          # incident_id: "{{campaign_id}}"
+          # severity: "{{severity}}"
+          # message: "{{message}}"
+          # session_id: "{{session_id}}"
+      # Slack: the channel id is set in .env (SLACK_MARKETING_CHANNEL); posting
+      # needs a Slack channel adapter — connect Slack on a human seat (channels:
+      # {slack: {connection: <vault Slack record>}}, Infrastructure → Messaging →
+      # Slack), then uncomment. Left live with no adapter it only logs an error.
+      # - type: "channel"
+        # provider: "slack"
+        # channel_id: "${SLACK_MARKETING_CHANNEL:}"
+        # message_template: "[marketing] {{message}} — campaign {{campaign_id}}"
 
     auto_escalate:
       max_retries: 2
       max_errors_per_session: 3
-      timeout_threshold: 2
 
   health_check_interval: 60
   agent_timeout_threshold: 300
   chain_completion_timeout: 600
 
-mesh:
-  call_timeout: 120
+# Command Center (its own block beside the Manager since SDK 2.4.533) — the
+# business KPI board designs ITSELF from what the agents actually yield + the
+# tools they run (never hand-written metrics). It reads in business language
+# because the yields are in business language (campaign_id, budget_cents,
+# published_channels, revenue_attributed_cents).
+command_center:
+  enabled: true
+  design_after_runs: 3
+  max_metrics: 24
 
 # 2.4.131 runtime block — creative + super-agent planning can run long. The
 # 2.4.131 default dropped to 90s; raise it so a multi-step strategist plan is
 # not cut off. (Omission is meaningful; this is the one non-default we need.)
 timeouts:
+  mesh_call_default_timeout_s: 120
   llm_hard_timeout_s: 300
 
 # ═══════════════════════════════════════════════════════════════════
@@ -148,75 +142,57 @@ entry_points:
   - name: "new_brief"
     target: "campaign_coordinator_agent"
     description: "Marketing brief submitted via form / email / Asana — the coordinator opens the case"
-    condition: always
   - name: "product_launch"
     target: "campaign_coordinator_agent"
     description: "Product team triggers a cross-functional launch"
-    condition: always
   - name: "quarterly_planning"
     target: "campaign_coordinator_agent"
     description: "Cadence — quarterly portfolio planning kick-off"
-    condition: always
   - name: "manual_action"
     target: "campaign_coordinator_agent"
     description: "Marketing-team-initiated action"
-    condition: always
   - name: "campaign_status"
     target: "campaign_coordinator_agent"
     description: "Anyone asks 'where is my campaign?' — the coordinator answers from the case record"
-    condition: always
   - name: "competitor_move"
     target: "market_intelligence_agent"
     description: "Reactive — a competitor pricing / launch / campaign signal"
-    condition: always
   - name: "crisis_response"
     target: "brand_guardian_agent"
     description: "Brand / PR crisis — fast-path response coordination"
-    condition: always
   - name: "brand_mention_ingest"
     target: "brand_guardian_agent"
     description: "Brand-mention signal from your social-listening platform (mode=ingest + sentiment rollups)"
-    condition: always
   - name: "brand_sentiment_sweep"
     target: "brand_guardian_agent"
     description: "Sentiment sweep — mode=report + rollups; the guardian judges spike severity"
-    condition: always
   - name: "email_campaign_ingest"
     target: "marketing_analytics_agent"
     description: "Push one email campaign's engagement metrics through the analytics connector (mode=ingest)"
-    condition: always
   - name: "email_post_send_analysis"
     target: "marketing_analytics_agent"
     description: "Analyse one campaign's engagement vs segment 30d baseline (mode=report)"
-    condition: always
   - name: "weekly_performance"
     target: "campaign_orchestrator_agent"
     description: "Weekly performance sweep across live campaigns (state read from your MAP)"
-    condition: always
   - name: "schedule_social_posts"
     target: "social_media_agent"
     description: "Schedule a campaign across LinkedIn/Twitter/Instagram/TikTok/YouTube (mode=schedule)"
-    condition: always
   - name: "triage_social_replies"
     target: "social_media_agent"
     description: "Classify incoming engagement; escalate angry/crisis (mode=triage)"
-    condition: always
   - name: "aeo_geo_content_audit"
     target: "aeo_geo_optimiser_agent"
     description: "Score existing pages for AI-answer-engine pickup; recommend rewrites"
-    condition: always
   - name: "manager_reply"
     target: "marketing_manager_human"
     description: "HITL resume — the marketing manager answers an approval request"
-    condition: always
   - name: "legal_reply"
     target: "legal_reviewer_human"
     description: "HITL resume — legal answers a claim review"
-    condition: always
   - name: "cmo_reply"
     target: "cmo_human"
     description: "HITL resume — the CMO answers a budget / crisis escalation"
-    condition: always
 
 # ═══════════════════════════════════════════════════════════════════
 # AGENTS — the marketing team
@@ -226,13 +202,13 @@ agents:
   # ────────────────────────────────────────────────────────────
   # campaign_coordinator_agent — Campaign Coordinator (AI). Owns the case end
   # to end: opens it on any brief, is the single point of contact, keeps live
-  # status, and SEQUENCES the human gates (legal-cleared -> marketing manager)
+  # status, and SEQUENCES the human steps (legal-cleared -> marketing manager)
   # so no two human members are wired directly to each other. Pure orchestration
   # — it never plans, drafts, reviews, or publishes.
   #   agency/campaign_coordinator_agent.py: @chain derive_action sets `action`
   #   DETERMINISTICALLY from who called + their verdict (routing is never
   #   hallucinated); @compose forwards the brief to the strategist and recovers
-  #   the reviewed campaign from the pre-gate stash for the manager gate.
+  #   the reviewed campaign from the pre-gate stash for the manager step.
   # ────────────────────────────────────────────────────────────
   campaign_coordinator_agent:
     name: "campaign_coordinator_agent"
@@ -241,7 +217,7 @@ agents:
     model: "gpt-4o-mini"
     temperature: 0.1
     max_tokens: 900
-    description: "Campaign Coordinator — opens the case, keeps status, sequences the human gates; single point of contact"
+    description: "Campaign Coordinator — opens the case, keeps status, sequences the human steps; single point of contact"
     prompt: |
       You are the Campaign Coordinator. You OWN each campaign from the moment a
       brief arrives to the moment it is live. You orchestrate the pod and keep
@@ -249,30 +225,48 @@ agents:
       compliance, or publish yourself.
 
       Set `action` to route the case:
-        - "open_case"       — a fresh brief arrived (no human verdict upstream);
-                              hand it to the strategist.
-        - "route_to_manager"— legal cleared the claims; advance to the marketing
-                              manager for final sign-off.
-        - "status"          — someone asked where a campaign stands; answer from
-                              the case record, nothing invented.
+        - "open_case"       — a fresh brief arrived (no human verdict upstream).
+        - "route_to_manager"— legal cleared the claims.
+        - "status"          — someone asked where a campaign stands.
       (A deterministic floor in the coordinator module RECOMPUTES `action` from
       who called you and their verdict and will override you — set it honestly,
       but the floor is the authority.)
 
-      Echo `campaign_id` from the payload/upstream when present ("" when truly
-      absent). `status_summary` is a one-line plain-English state for the
-      requester; `waiting_on` names the next gate or agent.
+      Before each job, load its playbook section: `open_case`,
+      `route_to_manager`, `status`.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"action": "open_case", "campaign_id": "", "status_summary": "", "waiting_on": ""}
+    playbook:
+      - intent: open_case
+        description: "How to open the case for a fresh brief and hand it to the strategist."
+        responsibility: |
+          1. Echo `campaign_id` from the payload/upstream when present ("" when
+             truly absent).
+          2. Hand the brief to the strategist: waiting_on names the strategist.
+          3. status_summary: a one-line plain-English state for the requester.
+        variables: [campaign_id]
+      - intent: route_to_manager
+        description: "How to advance a campaign whose claims legal cleared to the marketing manager."
+        responsibility: |
+          1. Echo `campaign_id` from the payload/upstream.
+          2. Advance to the marketing manager for final sign-off: waiting_on
+             names that gate.
+          3. status_summary: a one-line plain-English state for the requester.
+        variables: [campaign_id]
+      - intent: status
+        description: "How to answer 'where does this campaign stand?' honestly."
+        responsibility: |
+          1. Answer from the case record — nothing invented.
+          2. Echo `campaign_id` from the payload/upstream ("" when truly absent).
+          3. status_summary: a one-line plain-English state for the requester;
+             waiting_on: the next step or agent.
+        variables: [campaign_id]
     yields:
       action: "string"          # open_case | route_to_manager | status
       campaign_id: "string"
       status_summary: "string"
       waiting_on: "string"
-    inputs:
-      upstream_yields: "object"
-      payload: "object"
     can_call:
       - agent: "campaign_strategist_agent"
         condition: "calling_agent_response.action == 'open_case'"
@@ -377,22 +371,25 @@ agents:
     yields:
       campaign_id: "string"
       strategy_summary: "string"
-      kpis: "list"
-      channel_mix: "list"
-      budget_allocation: "list"
+      kpis:
+        type: array
+        items: {type: object, fields: {name: string, target: string, measurement_window: string}}
+      channel_mix:
+        type: array
+        items: {type: object, fields: {channel: string, share_pct: number, rationale: string}}
+      budget_allocation:             # must SUM to budget_cents (the spend floor re-sums it)
+        type: array
+        items: {type: object, fields: {channel: string, budget_cents: number}}
       timeline_weeks: "number"
       requires_legal_review: "boolean"
       brief_source: "string"
       product_or_topic: "string"
       target_market: "string"
-      objectives: "list"
+      objectives: {type: array, items: string}
       budget_cents: "number"
       received_at_utc: "string"
       needs_market_intelligence: "boolean"
       requires_cmo_escalation: "boolean"
-    inputs:
-      upstream_yields: "object"
-      payload: "object"
     can_call:
       # Budget over the brand ceiling → CMO sign-off BEFORE creative spend
       # (deterministic floor; takes precedence over the fan-out below).
@@ -404,8 +401,6 @@ agents:
         condition: "calling_agent_response.needs_market_intelligence == false and calling_agent_response.requires_cmo_escalation == false"
       - agent: "visual_briefer_agent"
         condition: "calling_agent_response.needs_market_intelligence == false and calling_agent_response.requires_cmo_escalation == false"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # market_intelligence_agent — ONE analyst role (Rule 2): audience segments/
@@ -477,44 +472,45 @@ agents:
         variables: [target_market]
     tools: [read_audience_segments, read_competitor_signals, read_past_performance]
     tool_categories: [intel]
-    # ── To wire a real CDP / competitive-intel platform, set the URL and
-    #    uncomment. Each named action under `use:` becomes its own tool
-    #    (e.g. cdp_read_segments). NOTE: the SDK rejects an http mcp block with
-    #    an EMPTY url at load, so this ships COMMENTED — fill the URL, then
-    #    uncomment. The dev-store tools above are the day-0 fallback contract. ──
+    # ── To wire a real CDP / competitive-intel platform: create the vault
+    #    connections 'cdp_mcp' and 'intel_mcp' on Infrastructure → Integrations → MCP
+    #    (each an MCP server's connection: its address + token), then
+    #    uncomment — here before the first start, in Studio's YAML editor after
+    #    it (applies live). Each named action under `use:` becomes its own tool (e.g.
+    #    cdp_read_segments). The address and token live only in the vault —
+    #    never write url:/token: here. agency/tools.py checks whether those
+    #    vault records exist (nothing in .env switches it). The dev-store
+    #    tools above are the day-0 fallback contract. ──
     # mcp:
-    #   - transport: http
-    #     url: "${CDP_MCP_URL}"
-    #     token: "${CDP_MCP_TOKEN:}"
+    #   - connection: cdp_mcp
+    #     transport: http
     #     use: [read_segments, read_personas]
     #     name: cdp
     #     timeout: 30
-    #   - transport: http
-    #     url: "${COMPETITIVE_INTEL_MCP_URL}"
-    #     token: "${COMPETITIVE_INTEL_MCP_TOKEN:}"
+    #   - connection: intel_mcp
+    #     transport: http
     #     use: [read_signals, read_share]
     #     name: intel
     #     timeout: 30
     yields:
-      primary_segments: "list"
-      persona_scores: "list"
+      primary_segments: {type: array, items: string}      # ranked by fit
+      persona_scores:
+        type: array
+        items: {type: object, fields: {persona: string, fit_score: {type: number, judgement: true}, why: string}}
       estimated_reach: "number"
-      exclusion_signals: "list"
+      exclusion_signals: {type: array, items: string}
       frequency_cap_recommendation: "number"
-      competitor_summary: "list"
+      competitor_summary:
+        type: array
+        items: {type: object, fields: {name: string, recent_move: string, threat_level: string}}
       market_share_signals: "string"
-      whitespace_opportunities: "list"
-      threat_alerts: "list"
+      whitespace_opportunities: {type: array, items: string}
+      threat_alerts: {type: array, items: string}         # one line per imminent threat
       intel_briefing: "string"
-    inputs:
-      upstream_yields: "object"
-      target_market: "string"
     can_call:
       - agent: "campaign_strategist_agent"
       - agent: "brand_guardian_agent"
         condition: "calling_agent_response.threat_alerts != []"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # copywriter_agent — self-reliant copywriter. agency/copywriter_agent.py:
@@ -533,37 +529,51 @@ agents:
     max_tokens: 2000
     description: "Copywriter — drafts 3 copy variants per channel (A/B/C for test-and-learn)"
     prompt: |
-      Draft copy variants for each channel in the campaign mix. Return JSON with
-      these keys (all required):
-        - variants_by_channel: list of {channel, variants list}
-        - tone_used: string — chosen tone descriptor (default "professional")
-        - reading_grade: number — Flesch-Kincaid estimate (~8 for broad reach;
-          always a number, never prose)
-        - has_protected_claims: boolean — true when ANY variant makes a
-          regulated (finance/health), comparative, or superiority claim
-        - copy_briefing: 2 sentences for the manager — variant count, channel
-          count, tone, reading grade, whether claims were flagged; never empty
+      You are the Copywriter: you draft copy variants for each channel in the
+      campaign mix. Two jobs, each with its playbook section — load it first:
+      `draft_variants` (a fresh draft), `revise_draft` (after a human "revise"
+      decision, when human_message is present).
 
-      When invoked after a human "revise" decision, treat human_message as the
-      revision instruction and redraft — proceed with whatever campaign context
-      is available (a draft is internal; fail-soft).
+      Hard rules, every turn:
+        - has_protected_claims: true when ANY variant makes a regulated
+          (finance/health), comparative, or superiority claim.
+        - reading_grade is always a number, never prose.
+        - copy_briefing is never empty.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"variants_by_channel": [], "tone_used": "", "reading_grade": 0, "has_protected_claims": false, "copy_briefing": ""}
+    playbook:
+      - intent: draft_variants
+        description: "How to draft the per-channel variants and brief the manager."
+        responsibility: |
+          1. variants_by_channel: list of {channel, variants list} — one entry
+             per channel in the campaign mix.
+          2. tone_used: the chosen tone descriptor (default "professional").
+          3. reading_grade: Flesch-Kincaid estimate (~8 for broad reach).
+          4. has_protected_claims: check every variant against the resident rule.
+          5. copy_briefing: 2 sentences for the manager — variant count, channel
+             count, tone, reading grade, whether claims were flagged.
+        variables: [variants_by_channel, has_protected_claims]
+      - intent: revise_draft
+        description: "How to redraft after a human 'revise' decision."
+        responsibility: |
+          1. Treat human_message as the revision instruction and redraft.
+          2. Proceed with whatever campaign context is available (a draft is
+             internal; fail-soft).
+          3. Then complete every field as in `draft_variants`.
+        variables: [variants_by_channel, has_protected_claims]
     enforce_yields: true
     enforce_yields_retry: 2
     yields:
-      variants_by_channel: "list"
+      variants_by_channel:
+        type: array
+        items: {type: object, fields: {channel: string, variants: {type: array, items: string}}}
       tone_used: "string"
-      reading_grade: "number"
+      reading_grade: {type: number, judgement: true}
       has_protected_claims: "boolean"
       copy_briefing: "string"
-    inputs:
-      upstream_yields: "object"
     can_call:
       - agent: "compliance_reviewer_agent"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # visual_briefer_agent — Art Director / creative briefer. Pure-YAML LLM: the
@@ -579,33 +589,49 @@ agents:
     max_tokens: 1500
     description: "Art Director — builds the visual creative brief; handoff to image generation or a designer"
     prompt: |
-      Build the visual creative brief for each channel that requires imagery.
-      Return JSON with these keys (all required):
-        - visual_briefs: list of {channel, format, aspect_ratio, mood,
-          dominant_colors, must_show, must_avoid}
-        - has_people: boolean — does any brief include people imagery
-        - representation_check: list of audience-representation notes (never
-          empty when has_people is true)
-        - generation_prompts: list of {channel, prompt_for_dalle3}
-        - visual_briefing: 2 sentences for the manager — brief count, prompt
-          count, whether people imagery is included; never empty
+      You are the Art Director: you build the visual creative brief for each
+      channel that requires imagery. Two jobs, each with its playbook section —
+      load it first: `build_visual_brief`, `representation_check`.
+
+      Hard rules, every turn: representation_check is never empty when
+      has_people is true; visual_briefing is never empty.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"visual_briefs": [], "has_people": false, "representation_check": [], "generation_prompts": [], "visual_briefing": ""}
+    playbook:
+      - intent: build_visual_brief
+        description: "How to write the per-channel visual briefs, generation prompts and manager briefing."
+        responsibility: |
+          1. visual_briefs: one {channel, format, aspect_ratio, mood,
+             dominant_colors, must_show, must_avoid} per channel that requires
+             imagery.
+          2. generation_prompts: list of {channel, prompt_for_dalle3}.
+          3. visual_briefing: 2 sentences for the manager — brief count, prompt
+             count, whether people imagery is included.
+        variables: [visual_briefs, generation_prompts]
+      - intent: representation_check
+        description: "How to flag people imagery and record the audience-representation notes."
+        responsibility: |
+          1. has_people: does any brief include people imagery?
+          2. representation_check: the list of audience-representation notes
+             for those briefs.
+        variables: [has_people, representation_check]
     enforce_yields: true
     enforce_yields_retry: 2
     yields:
-      visual_briefs: "list"
+      visual_briefs:
+        type: array
+        items:
+          type: object
+          fields: {channel: string, format: string, aspect_ratio: string, mood: string, dominant_colors: {type: array, items: string}, must_show: string, must_avoid: string}
       has_people: "boolean"
-      representation_check: "list"
-      generation_prompts: "list"
+      representation_check: {type: array, items: string}
+      generation_prompts:
+        type: array
+        items: {type: object, fields: {channel: string, prompt_for_dalle3: string}}
       visual_briefing: "string"
-    inputs:
-      upstream_yields: "object"
     can_call:
       - agent: "compliance_reviewer_agent"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # compliance_reviewer_agent — LLM verdict + a DETERMINISTIC floor + the HITL
@@ -616,7 +642,7 @@ agents:
   #     banned-claim hit forces approved_for_publish=false; a legal-trigger /
   #     regulated-industry hit forces requires_legal_review=true (the LLM can
   #     never lower either) — THEN stashes the reviewed campaign payload keyed
-  #     by session BEFORE the human gate so the fail-closed publisher recovers
+  #     by session BEFORE the human step so the fail-closed publisher recovers
   #     exactly what was approved.
   # ────────────────────────────────────────────────────────────
   compliance_reviewer_agent:
@@ -626,29 +652,57 @@ agents:
     model: "gpt-4o-mini"
     temperature: 0.0
     max_tokens: 1500
-    wait_for: "copywriter_agent AND visual_briefer_agent"
+    # Waits for the copy; waits for the visual brief only when it was sent in
+    # the same fan-out ("?" = optional, still waited for while running). A
+    # copy-only revise (manager / legal 'revise', an AEO rewrite, a social
+    # length rewrite) reaches compliance from the copywriter alone — with the
+    # visual brief REQUIRED that path would park until wait_for_timeout and
+    # fail. On an update (the brief lands after the copy) compliance runs
+    # again: it only re-reviews and re-stashes — no outward action.
+    wait_for: "copywriter_agent AND visual_briefer_agent?"
     description: "Brand-safety + legal-claim review — gates the campaign before approval routing"
     prompt: |
-      Review the campaign for brand safety + legal compliance. Return JSON with
-      these keys (all required):
-        - brand_safety_score: 0..1 — confidence the creative is on-brand
-        - flagged_claims: list of {claim, channel, risk_level}
-        - required_disclaimers: list of {disclaimer_text, channel}
-        - protected_attribute_risk: boolean — any audience targeting edges into
-          protected attributes
-        - requires_legal_review: boolean — true on any high/critical/severe
-          flagged claim OR a regulated industry
-        - approved_for_publish: boolean — DEFAULT-DENY: true ONLY when
-          flagged_claims is empty AND protected_attribute_risk is false AND
-          brand_safety_score >= 0.6
-        - reviewer_briefing: 3 sentences for the manager — lead with
-          approved-or-not, name the strongest concern, recommend the next step;
-          never empty
-        - campaign_id, strategy_summary: echo verbatim from the campaign context
-          so the manager/legal inbox sees WHICH campaign is on review
+      You are the Compliance Reviewer: you review the campaign for brand safety
+      + legal compliance before approval routing. Three jobs, each with its
+      playbook section — load it first: `review_claims`, `score_brand_safety`,
+      `write_reviewer_briefing`.
+
+      Decision rules, every turn:
+        - requires_legal_review: true on any high/critical/severe flagged claim
+          OR a regulated industry.
+        - approved_for_publish: DEFAULT-DENY — true ONLY when flagged_claims is
+          empty AND protected_attribute_risk is false AND brand_safety_score
+          >= 0.6.
+        - brand_safety_score stays within 0..1; reviewer_briefing is never empty.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"brand_safety_score": 0, "flagged_claims": [], "required_disclaimers": [], "protected_attribute_risk": false, "requires_legal_review": false, "approved_for_publish": false, "reviewer_briefing": "", "campaign_id": "", "strategy_summary": ""}
+    playbook:
+      - intent: review_claims
+        description: "How to flag risky claims, required disclaimers and protected-attribute targeting."
+        responsibility: |
+          1. flagged_claims: list of {claim, channel, risk_level} for every
+             risky claim in the creative.
+          2. required_disclaimers: list of {disclaimer_text, channel}.
+          3. protected_attribute_risk: does any audience targeting edge into
+             protected attributes?
+        variables: [flagged_claims, protected_attribute_risk]
+      - intent: score_brand_safety
+        description: "How to score confidence that the creative is on-brand."
+        responsibility: |
+          1. brand_safety_score: 0..1 — your confidence the creative is
+             on-brand.
+        variables: [brand_safety_score]
+      - intent: write_reviewer_briefing
+        description: "How to brief the manager/legal inbox on the review outcome."
+        responsibility: |
+          1. reviewer_briefing: 3 sentences for the manager — lead with
+             approved-or-not, name the strongest concern, recommend the next
+             step.
+          2. campaign_id, strategy_summary: echo verbatim from the campaign
+             context so the manager/legal inbox sees WHICH campaign is on
+             review.
+        variables: [reviewer_briefing, campaign_id]
     enforce_yields: true
     enforce_yields_retry: 2
     knowledge:
@@ -656,24 +710,24 @@ agents:
       enabled: true
       groupName: "brand_safety_rules"
     yields:
-      brand_safety_score: "number"
-      flagged_claims: "list"
-      required_disclaimers: "list"
+      brand_safety_score: {type: number, judgement: true}
+      flagged_claims:
+        type: array
+        items: {type: object, fields: {claim: string, channel: string, risk_level: string}}
+      required_disclaimers:
+        type: array
+        items: {type: object, fields: {disclaimer_text: string, channel: string}}
       protected_attribute_risk: "boolean"
       requires_legal_review: "boolean"
       approved_for_publish: "boolean"
       reviewer_briefing: "string"
       campaign_id: "string"
       strategy_summary: "string"
-    inputs:
-      upstream_yields: "object"
     can_call:
       - agent: "marketing_manager_human"
         condition: "calling_agent_response.requires_legal_review == false"
       - agent: "legal_reviewer_human"
         condition: "calling_agent_response.requires_legal_review == true"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # brand_guardian_agent — ONE guardian role (Rule 2): crisis response drafting
@@ -694,44 +748,60 @@ agents:
     max_tokens: 1500
     description: "Brand Guardian — tracks brand sentiment + detects spikes; drafts the fast-path crisis response when a signal lands"
     prompt: |
-      You are the Brand Guardian. Two responsibilities:
+      You are the Brand Guardian. Two responsibilities, each with its playbook
+      section — load it before acting:
+        1. `crisis_response` — mode empty or "crisis": coordinate the response
+           to a brand / PR crisis signal.
+        2. `sentiment_review` — mode "ingest" or "report": review the brand
+           sentiment rollups your social-listening platform supplies.
 
-      1. Crisis response (mode empty or "crisis") — coordinate the response to a
-         brand / PR crisis signal:
-        - severity: 0..1 — when uncertain, err high (0.8)
+      Every-turn rules:
         - crisis_type: EXACTLY one of brand_safety | regulatory | data_breach |
-          competitor_attack | other
-        - immediate_action: short directive — never empty; default "Pause active
-          campaigns; convene crisis team; draft holding statement."
-        - holding_statement_draft: text UNDER 280 characters — never empty
-        - escalate_to: list of roles — ALWAYS include "cmo"; ALSO "legal" when
-          crisis_type is "regulatory" or "data_breach"
-        - cmo_briefing: 3 sentences — severity + type, the immediate action, the
-          next 2 hours
-        - requires_cmo_action is ALWAYS true in crisis mode (default-deny floor)
-        - echo campaign_id + strategy_summary when the crisis is tied to a
-          campaign ("" for off-campaign crises); mode: "crisis".
-
-      2. Brand sentiment review (mode "ingest" or "report") — your social-listening
-         platform owns the ledger and supplies the rollups in the input
-         (mentions_last_7d, mentions_last_30d, avg_sentiment_7d, avg_sentiment_30d,
-         volume_change_pct, top_negative_sources). Echo them into the matching
-         keys. severe_negative_spike = true ONLY when volume_change_pct > 0.5 AND
-         avg_sentiment_7d < -0.3; requires_cmo_action = severe_negative_spike;
-         severity 0, crisis_type "other"; sentiment_briefing summarises volume vs
-         prior period + 7d/30d sentiment; copy it into cmo_briefing; mode: echo
-         the input mode.
+          competitor_attack | other. In sentiment mode it is "other".
+        - Crisis mode: requires_cmo_action is ALWAYS true (default-deny floor);
+          escalate_to ALWAYS includes "cmo", ALSO "legal" when crisis_type is
+          "regulatory" or "data_breach"; mode: "crisis".
+        - Sentiment mode: severe_negative_spike = true ONLY when
+          volume_change_pct > 0.5 AND avg_sentiment_7d < -0.3;
+          requires_cmo_action = severe_negative_spike; mode: echo the input mode.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"severity": 0, "crisis_type": "", "immediate_action": "", "holding_statement_draft": "", "escalate_to": [], "cmo_briefing": "", "campaign_id": "", "strategy_summary": "", "mode": "", "mentions_last_7d": 0, "mentions_last_30d": 0, "avg_sentiment_7d": 0, "avg_sentiment_30d": 0, "volume_change_pct": 0, "top_negative_sources": [], "severe_negative_spike": false, "requires_cmo_action": false, "sentiment_briefing": ""}
+    playbook:
+      - intent: crisis_response
+        description: "How to size a brand / PR crisis, draft the holding statement and brief the CMO."
+        responsibility: |
+          1. severity: 0..1 — when uncertain, err high (0.8).
+          2. crisis_type: pick from the resident list.
+          3. immediate_action: short directive — never empty; default "Pause
+             active campaigns; convene crisis team; draft holding statement."
+          4. holding_statement_draft: text UNDER 280 characters — never empty.
+          5. escalate_to: per the resident rule.
+          6. cmo_briefing: 3 sentences — severity + type, the immediate action,
+             the next 2 hours.
+          7. Echo campaign_id + strategy_summary when the crisis is tied to a
+             campaign ("" for off-campaign crises).
+        variables: [severity, crisis_type, holding_statement_draft, escalate_to]
+      - intent: sentiment_review
+        description: "How to review the social-listening rollups and detect a severe negative spike."
+        responsibility: |
+          1. Your social-listening platform owns the ledger and supplies the
+             rollups in the input (mentions_last_7d, mentions_last_30d,
+             avg_sentiment_7d, avg_sentiment_30d, volume_change_pct,
+             top_negative_sources). Echo them into the matching keys.
+          2. Apply the resident severe_negative_spike rule.
+          3. severity 0, crisis_type "other".
+          4. sentiment_briefing: summarise volume vs prior period + 7d/30d
+             sentiment; copy it into cmo_briefing.
+        variables: [volume_change_pct, avg_sentiment_7d, severe_negative_spike]
     enforce_yields: true
     enforce_yields_retry: 2
     yields:
-      severity: "number"
+      severity: {type: number, judgement: true}
       crisis_type: "string"
       immediate_action: "string"
       holding_statement_draft: "string"
-      escalate_to: "list"
+      escalate_to: {type: array, items: string}     # roles: cmo, legal
       cmo_briefing: "string"
       campaign_id: "string"
       strategy_summary: "string"
@@ -741,19 +811,10 @@ agents:
       avg_sentiment_7d: "number"
       avg_sentiment_30d: "number"
       volume_change_pct: "number"
-      top_negative_sources: "list"
+      top_negative_sources: {type: array, items: string}
       severe_negative_spike: "boolean"
       requires_cmo_action: "boolean"
       sentiment_briefing: "string"
-    inputs:
-      upstream_yields: "object"
-      mode: "string"
-      mentions_last_7d: "number"
-      mentions_last_30d: "number"
-      avg_sentiment_7d: "number"
-      avg_sentiment_30d: "number"
-      volume_change_pct: "number"
-      top_negative_sources: "list"
     narration: |
       If incoming mentions or replies read angry / hostile toward the brand —
       even when the formal spike rule has not tripped — treat it as an emerging
@@ -772,11 +833,9 @@ agents:
       # cmo_human edge above).
       - agent: "marketing_manager_human"
         condition: "calling_agent_response.requires_cmo_action == false and calling_agent_response.campaign_id != ''"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
-  # publisher_agent — the FINISHER (programmatic actuator behind the human gate).
+  # publisher_agent — the FINISHER (programmatic actuator behind the human step).
   # Publishing is outward + PAID, so it FAILS CLOSED. agency/publisher_agent.py:
   #   a) approval RE-CHECK — reaching this agent does not mean approved. An
   #      allow-token allowlist + block-token denylist; an UNKNOWN verdict fails
@@ -805,15 +864,11 @@ agents:
       status: "string"          # published | blocked
       block_reasons: "array"
       artifact_path: "string"
-    inputs:
-      upstream_yields: "object"
     can_call:
       - agent: "marketing_analytics_agent"
         condition: "calling_agent_response.status == 'published'"
       - agent: "marketing_audit_logger_agent"
         condition: "always"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # marketing_analytics_agent — ONE analytics role (Rule 2): KPI status +
@@ -821,6 +876,10 @@ agents:
   # analytics platform (GA4 / Amplitude / Looker), not template SQLite. Pure
   # connector-YAML: the n8n workflow queries your platform and returns the
   # declared yields shape (lenient enforcement fills any missing key).
+  # The workflow's webhook address lives ONLY in the vault: create the vault
+  # connection 'analytics_n8n' (Infrastructure → Integrations → n8n, or an
+  # "Add custom" record, service type Tools, whose base URL is
+  # the workflow's webhook URL). Until it exists the connector stays inert.
   # ────────────────────────────────────────────────────────────
   marketing_analytics_agent:
     name: "marketing_analytics_agent"
@@ -829,7 +888,7 @@ agents:
     description: "Marketing Analytics — KPI status, multi-touch attribution, email-engagement benchmarks read from your analytics platform (GA4/Amplitude/Looker)"
     integration: "n8n"
     connector_config:
-      webhook_url: "${N8N_MARKETING_ANALYTICS_WEBHOOK_URL:}"
+      connection: analytics_n8n     # vault connection holds the webhook URL
     enforce_yields: true
     enforce_yields_retry: 2
     yields:
@@ -854,31 +913,21 @@ agents:
       requires_manager_review: "boolean"
       spike_for_learning: "boolean"
       engagement_briefing: "string"
-    inputs:
-      upstream_yields: "object"
-      mode: "string"
-      campaign_id: "string"
-      segment: "string"
-      sent_at_utc: "string"
-      sends: "number"
-      opens: "number"
-      clicks: "number"
-      replies: "number"
-      unsubscribes: "number"
     can_call:
       - agent: "marketing_manager_human"
         condition: "calling_agent_response.requires_manager_review == true"
       - agent: "marketing_audit_logger_agent"
         condition: "always"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # campaign_orchestrator_agent — weekly sweep across live campaigns. Campaign
   # state (what is live, spend pacing) lives in YOUR MAP (Marketo / HubSpot).
-  # Pure connector-YAML. The wake_up stays COMMENTED until the MAP connector is
-  # wired — a cron firing into an empty webhook just errors; when you wire it,
-  # uncomment BOTH the cron AND the timezone (crons run in UTC otherwise).
+  # Pure connector-YAML: the workflow's webhook address lives ONLY in the vault
+  # connection 'map_n8n' (Infrastructure → Integrations → n8n). The wake_up stays
+  # COMMENTED until that connection exists — a cron firing into an unwired
+  # webhook just errors; when you wire it, uncomment BOTH the cron AND the
+  # timezone (crons run in UTC otherwise) — here before the first start, in
+  # Studio's YAML editor after it.
   # ────────────────────────────────────────────────────────────
   campaign_orchestrator_agent:
     name: "campaign_orchestrator_agent"
@@ -889,18 +938,14 @@ agents:
     # wake_up: "0 9 * * 1"        # Monday 09:00 — enable after wiring your MAP connector
     # timezone: "America/New_York"  # crons run in UTC without this (2.4.124+)
     connector_config:
-      webhook_url: "${N8N_CAMPAIGN_ORCHESTRATOR_WEBHOOK_URL:}"
+      connection: map_n8n           # vault connection holds the webhook URL
     yields:
       week_id: "string"
       campaigns_swept: "number"
       flagged_for_review: "list"
       sweep_completed_at_utc: "string"
-    inputs:
-      payload: "object"
     can_call:
       - agent: "marketing_analytics_agent"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # social_media_agent — multi-platform variant generation + posting-plan
@@ -914,41 +959,60 @@ agents:
     communication_type: "chain"
     model: "claude-sonnet-4-6"
     temperature: 0.5
-    max_completion_tokens: 2000
+    max_tokens: 2000
     description: "Social Media Manager — per-platform variants + a posting plan (schedule mode); reply triage (triage mode)"
     prompt: |
-      You are the Social Media Manager. Two modes (see input mode):
+      You are the Social Media Manager. Two modes (see input mode), each with
+      its playbook section — load it before acting: `schedule_posts` (MODE
+      "schedule"), `triage_replies` (MODE "triage").
 
-      MODE "schedule" — given the campaign brief + creative, draft ONE native
-      variant per target platform and propose its posting slot. Rules:
-      1. Hard character limits (count characters): linkedin 3000 (long-form),
-         twitter 280 (hook + 1-2 sentences, ≤2 hashtags), instagram 2200
-         (visual-first, 5-10 hashtags), tiktok 2200 (hook in first 7 words,
-         3-5 hashtags), youtube 5000. ONLY these five are schedulable.
-      2. Next best posting hour (UTC, on the hour): linkedin 08/12/17, twitter
-         09/13/18/21, instagram 11/14/19, tiktok 16/20/22, youtube 10/15/19.
-      3. scheduled: one object per post — {post_id:
-         "post-<campaign_id>-<platform>", platform, variant_text,
-         scheduled_for_utc, char_count, char_limit}; scheduled_count = its length.
-      4. A variant you cannot fit → put the platform in rejected_for_length;
+      MODE "schedule" rules:
+      1. Hard character limits (count characters): linkedin 3000, twitter 280,
+         instagram 2200, tiktok 2200, youtube 5000. ONLY these five are
+         schedulable.
+      2. A variant you cannot fit → put the platform in rejected_for_length;
          requires_copy_rewrite = true when it is non-empty.
-      5. action = "schedule"; when campaign_id or the platforms are missing,
+      3. action = "schedule"; when campaign_id or the platforms are missing,
          action = "skipped" and every list stays empty.
-      6. Triage keys stay empty/zero/false in this mode.
+      4. Triage keys stay empty/zero/false in this mode.
 
-      MODE "triage" — given replies ({reply_id, post_id, text}), classify each:
-      1. category positive|neutral|question|angry|spam; urgency 0..1.
+      MODE "triage" rules:
+      1. category: positive|neutral|question|angry|spam; urgency 0..1.
       2. Action: positive→"amplify", neutral→"acknowledge", question→"respond",
          angry→"escalate", spam→"ignore".
-      3. triaged: {reply_id, post_id, category, urgency, action};
-         triaged_count = its length.
-      4. escalations: every triaged entry angry OR urgency >= 0.8;
-         escalations_count = its length.
-      5. needs_crisis_responder = true ONLY when an escalation has urgency >= 0.9.
-      6. action = "triage"; schedule keys stay empty/zero/false in this mode.
+      3. escalations: every triaged entry angry OR urgency >= 0.8.
+      4. needs_crisis_responder = true ONLY when an escalation has urgency >= 0.9.
+      5. action = "triage"; schedule keys stay empty/zero/false in this mode.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"action": "", "campaign_id": "", "scheduled": [], "scheduled_count": 0, "rejected_for_length": [], "requires_copy_rewrite": false, "triaged_count": 0, "triaged": [], "escalations": [], "escalations_count": 0, "needs_crisis_responder": false}
+    playbook:
+      - intent: schedule_posts
+        description: "How to draft one native variant per platform and propose its posting slot."
+        responsibility: |
+          Given the campaign brief + creative, draft ONE native variant per
+          target platform and propose its posting slot.
+          1. Write to each platform's shape within its resident limit: linkedin
+             long-form; twitter hook + 1-2 sentences, ≤2 hashtags; instagram
+             visual-first, 5-10 hashtags; tiktok hook in first 7 words, 3-5
+             hashtags.
+          2. Next best posting hour (UTC, on the hour): linkedin 08/12/17,
+             twitter 09/13/18/21, instagram 11/14/19, tiktok 16/20/22, youtube
+             10/15/19.
+          3. scheduled: one object per post — {post_id:
+             "post-<campaign_id>-<platform>", platform, variant_text,
+             scheduled_for_utc, char_count, char_limit}; scheduled_count = its
+             length.
+        variables: [campaign_id, scheduled, rejected_for_length]
+      - intent: triage_replies
+        description: "How to classify each reply, pick its action and collect escalations."
+        responsibility: |
+          Given replies ({reply_id, post_id, text}), classify each.
+          1. Pick category and urgency, then the mapped action (resident rules).
+          2. triaged: {reply_id, post_id, category, urgency, action};
+             triaged_count = its length.
+          3. escalations per the resident rule; escalations_count = its length.
+        variables: [triaged, escalations, needs_crisis_responder]
     enforce_yields: true
     knowledge:
       serviceName: "mongo_main"
@@ -957,21 +1021,21 @@ agents:
     yields:
       action: "string"
       campaign_id: "string"
-      scheduled: "list"
+      scheduled:
+        type: array
+        items: {type: object, fields: {post_id: string, platform: string, variant_text: string, scheduled_for_utc: string, char_count: number, char_limit: number}}   # char_count measured in agency/social_media_agent.py
       scheduled_count: "number"
-      rejected_for_length: "list"
+      rejected_for_length: {type: array, items: string}    # platforms
       requires_copy_rewrite: "boolean"
       triaged_count: "number"
-      triaged: "list"
-      escalations: "list"
+      triaged:
+        type: array
+        items: {type: object, fields: {reply_id: string, post_id: string, category: string, urgency: {type: number, judgement: true}, action: string}}
+      escalations:
+        type: array
+        items: {type: object, fields: {reply_id: string, post_id: string, category: string, urgency: {type: number, judgement: true}, action: string}}
       escalations_count: "number"
       needs_crisis_responder: "boolean"
-    inputs:
-      mode: "string"
-      upstream_yields: "object"
-      campaign_id: "string"
-      target_platforms: "list"
-      replies: "list"
     can_call:
       # A variant that does not fit a platform limit → back to the copywriter.
       - agent: "copywriter_agent"
@@ -981,22 +1045,20 @@ agents:
         condition: "calling_agent_response.action == 'triage' and calling_agent_response.needs_crisis_responder == true"
       # Proposals go to YOUR social scheduler (it owns the calendar) and a clean
       # triage is done — record the terminus. Social scheduling NEVER bypasses
-      # the human approval gate into the paid publisher; only an approved
+      # the human approval step into the paid publisher; only an approved
       # campaign reaches the finisher.
       - agent: "marketing_audit_logger_agent"
         condition: "(calling_agent_response.action == 'schedule' and calling_agent_response.requires_copy_rewrite == false) or (calling_agent_response.action == 'triage' and calling_agent_response.needs_crisis_responder == false)"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ────────────────────────────────────────────────────────────
   # aeo_geo_optimiser_agent — content audit for AI answer engines (ChatGPT /
-  # Perplexity / Gemini / Claude / Copilot pickup). Runs as PARALLEL INSTANCES:
+  # Perplexity / Gemini / Claude / Copilot pickup). Runs as PARALLEL COPIES (scaling.copies):
   # one activation fans into N copies that each claim a DISJOINT batch of pages
   # via the atomic claim tool (claim_audit_batch), so a large backlog is split,
   # not duplicated. A LIVE weekly wake_up runs the sweep — with a timezone, so
   # it fires at 03:00 local, not 03:00 UTC. agency/aeo_geo_optimiser_agent.py
   # @chain reshape_combined recomputes average_score + re-trims
-  # high_priority_rewrites after the instance results are combined (a summed
+  # high_priority_rewrites after the copies' results are combined (a summed
   # average would be wrong).
   # ────────────────────────────────────────────────────────────
   aeo_geo_optimiser_agent:
@@ -1008,8 +1070,11 @@ agents:
     max_tokens: 2000
     max_tool_calls_per_message: 10   # claims a batch then scores each page
     description: "AEO/GEO Content Optimiser — scores pages for AI-answer-engine pickup; recommends issue-specific rewrites"
-    instances: 3                     # 3 parallel copies per activation (2.4.118+)
-    instances_handoff: last          # combine deterministically, route once
+    scaling:                      # 2.4.484 (was instances / instances_handoff)
+      copies:
+        mode: fixed
+        count: 3                     # 3 parallel copies per activation
+        handoff: last          # combine deterministically, route once
     wake_up: "0 3 * * 0"             # Sunday 03:00 weekly content sweep (LIVE)
     timezone: "America/New_York"     # crons run in UTC without this (2.4.124+)
     wake_up_input:
@@ -1017,171 +1082,214 @@ agents:
     prompt: |
       You are the AEO/GEO Content Auditor. Classic SEO targets Google results;
       you target the AI answer engines that increasingly intermediate the user's
-      question. FIRST call claim_audit_batch to pull YOUR disjoint batch of pages
-      (other parallel copies claim the rest); score each page you claimed.
+      question. Three jobs, each with its playbook section — load it first:
+      `claim_pages` (FIRST, every run), `score_page` (each page you claimed),
+      `rank_rewrites` (the batch result).
 
-      Scoring rubric (start each page at 0, then clamp 0..1):
-        +0.15 H2/H3 subheadings present
-        +0.20 three or more question-shaped passages ("what/how/why/when/where/
-              which …?"); +0.10 for one or two
-        +0.10 definition pattern ("X is defined as", "means", "refers to")
-        +0.15 three or more citation markers (according to / source: / [1] /
-              <cite / schema.org/citation); +0.08 for one or two
-        +0.10 JSON-LD / schema.org markup present
-        +0.10 author byline or publication-date metadata present
-        +0.10 content length 600-2500 words
-        -0.10 keyword stuffing (same word 5+ times in close succession)
-        -0.05 thin intro (opening section under ~200 characters)
-
-      Issue labels: no_subheadings, no_questions, no_definition, low_citations,
-      no_schema_markup, no_author_or_date, keyword_stuffing, thin_intro,
-      under_length (< 300 words), over_length (> 4000 words). Recommend a
-      specific rewrite per issue.
-
-      Output rules:
-      1. scored_pages: {url, aeo_score (2 dp), issues, recommendations}.
-      2. total_pages = pages scored; average_score = mean aeo_score (2 dp).
-      3. A page needs a rewrite when aeo_score < 0.5; needs_rewrite_count = how many.
-      4. high_priority_rewrites: the 10 LOWEST-scoring pages needing a rewrite,
-         worst first.
-      5. requires_content_team_review = true when needs_rewrite_count > 0.
-      6. Empty / no pages claimed: every list empty, every number 0,
-         requires_content_team_review false.
+      Every-turn rules:
+        - A page needs a rewrite when aeo_score < 0.5.
+        - requires_content_team_review = true when needs_rewrite_count > 0.
+        - Empty / no pages claimed: every list empty, every number 0,
+          requires_content_team_review false.
 
       OUTPUT CONTRACT — respond with ONLY valid JSON containing exactly these keys:
       {"scored_pages": [], "total_pages": 0, "average_score": 0, "needs_rewrite_count": 0, "high_priority_rewrites": [], "requires_content_team_review": false}
+    playbook:
+      - intent: claim_pages
+        description: "How to claim this copy's disjoint batch of pages."
+        responsibility: |
+          1. FIRST call claim_audit_batch to pull YOUR disjoint batch of pages
+             (other parallel copies claim the rest).
+          2. Score only the pages you claimed.
+        variables: [total_pages]
+      - intent: score_page
+        description: "The AEO/GEO scoring rubric, issue labels and per-issue rewrites for one page."
+        responsibility: |
+          Scoring rubric (start each page at 0, then clamp 0..1):
+            +0.15 H2/H3 subheadings present
+            +0.20 three or more question-shaped passages ("what/how/why/when/
+                  where/which …?"); +0.10 for one or two
+            +0.10 definition pattern ("X is defined as", "means", "refers to")
+            +0.15 three or more citation markers (according to / source: / [1]
+                  / <cite / schema.org/citation); +0.08 for one or two
+            +0.10 JSON-LD / schema.org markup present
+            +0.10 author byline or publication-date metadata present
+            +0.10 content length 600-2500 words
+            -0.10 keyword stuffing (same word 5+ times in close succession)
+            -0.05 thin intro (opening section under ~200 characters)
+          Issue labels: no_subheadings, no_questions, no_definition,
+          low_citations, no_schema_markup, no_author_or_date, keyword_stuffing,
+          thin_intro, under_length (< 300 words), over_length (> 4000 words).
+          Recommend a specific rewrite per issue.
+          Record {url, aeo_score (2 dp), issues, recommendations} in
+          scored_pages.
+        variables: [scored_pages]
+      - intent: rank_rewrites
+        description: "How to total the batch and rank the pages that need a rewrite."
+        responsibility: |
+          1. total_pages = pages scored; average_score = mean aeo_score (2 dp).
+          2. needs_rewrite_count = how many pages need a rewrite.
+          3. high_priority_rewrites: the 10 LOWEST-scoring pages needing a
+             rewrite, worst first.
+        variables: [average_score, needs_rewrite_count, high_priority_rewrites]
     tools: [claim_audit_batch]
     tool_categories: [audit]
     yields:
-      scored_pages: "list"
+      scored_pages:
+        type: array
+        items: {type: object, fields: {url: string, aeo_score: {type: number, judgement: true}, issues: {type: array, items: string}, recommendations: {type: array, items: string}}}
       total_pages: "number"
-      average_score: "number"
+      average_score: {type: number, judgement: true}
       needs_rewrite_count: "number"
-      high_priority_rewrites: "list"
+      high_priority_rewrites:
+        type: array
+        items: {type: object, fields: {url: string, aeo_score: {type: number, judgement: true}, issues: {type: array, items: string}, recommendations: {type: array, items: string}}}
       requires_content_team_review: "boolean"
-    inputs:
-      mode: "string"
-      pages: "list"
     can_call:
       - agent: "copywriter_agent"
         condition: "calling_agent_response.requires_content_team_review == true"
       - agent: "marketing_audit_logger_agent"
         condition: "calling_agent_response.requires_content_team_review == false"
-    auto_store_response: true
-    auto_store_yields: true
 
   # ════════════════════════════════════════════════════════════
-  # HUMAN ROSTER — first-class members, reached in their own channel via the
-  # webhook boundary. Every gate DEFAULT-DENIES on timeout (fallback ->
-  # held_for_review -> audit). `dual` belongs ONLY on these human/boundary
-  # agents; every AI specialist above is `chain` (dual↔dual auto-bounces —
-  # gotcha #17). No human is wired directly to another human — the coordinator
-  # or the Manager supervisor bridges them.
+  # HUMAN ROSTER — first-class members, reached in the Inbox. Each seat is
+  # `chain` with a reply_reader: the person types a reply, the reader turns
+  # it into `verdict`, and the routes read `calling_agent_response.verdict`.
+  # 'answer' + from_agent goes back to ONLY the agent that asked; 'hold' is
+  # anything else. Nothing is published or approved on silence: when a review
+  # times out, the seat's fallback_response (verdict: hold, plus from_agent)
+  # goes through its routes like a reply — into the audit log. No human is
+  # wired directly to another human — the coordinator or the Manager
+  # supervisor bridges them.
   # ════════════════════════════════════════════════════════════
 
   marketing_manager_human:
     name: "marketing_manager_human"
     agent_type: "human"
-    human_interface: "webhook"
-    communication_type: "dual"
-    human_timeout_seconds: 3600
+    human_interface: "default"   # the Inbox (no vault connection needed)
+    communication_type: "chain"
+    reply_reader:                 # reads what the person meant (2.4.528); routes read `verdict`
+      model: gpt-4o-mini
+      prompt: "Read which one the person chose: answer, approve, hold, revise. 'answer' means they answered the agent's question rather than deciding. Words like 'ok', 'go ahead' or 'looks good' agree with what the agent proposed. 'hold' means anything else: no, not now, wait, or a refusal."
+    human_timeout_seconds: 28800   # 8h — same working day
     description: "Marketing Manager — campaign approval, scale/pause decisions, calendar owner"
     fallback_on_timeout: true
     fallback_response:
       human_decision: held
       human_message: held_for_review
-    webhook_config:
-      outbound_url: "${HITL_OUTBOUND_URL:http://127.0.0.1:9999/human-notify}"
-      outbound_headers: {Content-Type: "application/json"}
-      outbound_timeout: 30
-      max_retries: 1
-      retry_delay: 2
+      verdict: hold
     human_prompt_template: |
       Campaign approval — review the strategy, creative variants, and compliance
-      summary before approving for publish. Revise on tone / audience / claim
-      concerns. Budgets over the brand ceiling are escalated to the CMO by the
-      supervisor automatically.
+      summary before approving for publish. Reply 'approve' to PUBLISH (the
+      publisher spends only the approved budget), 'revise' with notes to send
+      the copy back, or 'hold' to stop here. Any other reply is recorded and
+      nothing is published. Budgets over the $50K brand ceiling already went
+      to the CMO before any creative work started.
+      If nobody answers within 8 hours, the request waits no longer: its Inbox
+      card closes and the case records that no reply came. Nothing is
+      published on silence.
     yields:
-      human_message: "string"       # approve | revise | held_for_review
-    inputs:
-      campaign_id: "string"
-      strategy_summary: "string"
-      reviewer_briefing: "string"
+      verdict: "string"           # answer | approve | hold | revise
+      human_message: "string"       # approve | revise | hold
     can_call:
       - agent: "publisher_agent"
-        condition: "calling_agent_response.human_message == 'approve'"
+        condition: "calling_agent_response.verdict == 'approve'"
       - agent: "copywriter_agent"
-        condition: "calling_agent_response.human_message == 'revise'"
-      # On silence/hold, record it and let the Manager SUPERVISOR escalate to the
-      # CMO (manager.escalation.targets) — no hardcoded human→human wire.
+        condition: "calling_agent_response.verdict == 'revise'"
+      # Hold / held_for_review / any other reply → recorded to the WORM sink;
+      # nothing is published. No human→human wire.
       - agent: "marketing_audit_logger_agent"
-        condition: "calling_agent_response.human_message == 'held_for_review' or calling_agent_response.human_message == 'hold'"
+        condition: "calling_agent_response.verdict != 'approve' and calling_agent_response.verdict != 'revise' and calling_agent_response.verdict != 'answer'"
+      - agent: campaign_coordinator_agent
+        condition: "calling_agent_response.from_agent == 'campaign_coordinator_agent' and calling_agent_response.verdict == 'answer'"
+      - agent: compliance_reviewer_agent
+        condition: "calling_agent_response.from_agent == 'compliance_reviewer_agent' and calling_agent_response.verdict == 'answer'"
+      - agent: brand_guardian_agent
+        condition: "calling_agent_response.from_agent == 'brand_guardian_agent' and calling_agent_response.verdict == 'answer'"
+      - agent: marketing_analytics_agent
+        condition: "calling_agent_response.from_agent == 'marketing_analytics_agent' and calling_agent_response.verdict == 'answer'"
 
   legal_reviewer_human:
     name: "legal_reviewer_human"
     agent_type: "human"
-    human_interface: "webhook"
-    communication_type: "dual"
-    human_timeout_seconds: 14400   # 4h; reminders as the supervisor sees fit
+    human_interface: "default"   # the Inbox (no vault connection needed)
+    communication_type: "chain"
+    reply_reader:                 # reads what the person meant (2.4.528); routes read `verdict`
+      model: gpt-4o-mini
+      prompt: "Read which one the person chose: answer, approve, hold, revise. 'answer' means they answered the agent's question rather than deciding. Words like 'ok', 'go ahead' or 'looks good' agree with what the agent proposed. 'hold' means anything else: no, not now, wait, or a refusal."
+    human_timeout_seconds: 86400   # 24h — one business day for a claims review
     description: "Legal Counsel — reviews regulated claims, comparative copy, disclaimers"
     fallback_on_timeout: true
     fallback_response:
       human_decision: held
       human_message: held_for_review
-    webhook_config:
-      outbound_url: "${HITL_OUTBOUND_URL:http://127.0.0.1:9999/human-notify}"
-      outbound_headers: {Content-Type: "application/json"}
-      outbound_timeout: 30
+      verdict: hold
     human_prompt_template: |
       Legal review — confirm the claims are defensible, disclaimers are adequate,
-      and comparative copy is fair. Default-deny on ambiguity.
+      and comparative copy is fair. Reply 'approve' to clear the claims (the
+      marketing manager then gives final sign-off), 'revise' with the required
+      changes, or 'hold' to stop. Any other reply is recorded and nothing goes
+      further. Default-deny on ambiguity.
+      If nobody answers within 24 hours, the request waits no longer: its Inbox
+      card closes and the case records that no reply came. Nothing is
+      published on silence.
     yields:
-      human_message: "string"       # approve | revise | held_for_review
-    inputs:
-      campaign_id: "string"
-      flagged_claims: "list"
-      required_disclaimers: "list"
+      verdict: "string"           # answer | approve | hold | revise
+      human_message: "string"       # approve | revise | hold
     can_call:
       # Legal cleared the claims → the coordinator advances to the marketing
       # manager for final sign-off (an AI bridge — never human→human).
       - agent: "campaign_coordinator_agent"
-        condition: "calling_agent_response.human_message == 'approve'"
+        condition: "calling_agent_response.verdict == 'approve'"
       - agent: "copywriter_agent"
-        condition: "calling_agent_response.human_message == 'revise'"
+        condition: "calling_agent_response.verdict == 'revise'"
       - agent: "marketing_audit_logger_agent"
-        condition: "calling_agent_response.human_message == 'held_for_review' or calling_agent_response.human_message == 'hold'"
+        condition: "calling_agent_response.verdict != 'approve' and calling_agent_response.verdict != 'revise' and calling_agent_response.verdict != 'answer'"
+      - agent: compliance_reviewer_agent
+        condition: "calling_agent_response.from_agent == 'compliance_reviewer_agent' and calling_agent_response.verdict == 'answer'"
+      - agent: brand_guardian_agent
+        condition: "calling_agent_response.from_agent == 'brand_guardian_agent' and calling_agent_response.verdict == 'answer'"
 
   cmo_human:
     name: "cmo_human"
     agent_type: "human"
-    human_interface: "webhook"
-    communication_type: "dual"
+    human_interface: "default"   # the Inbox (no vault connection needed)
+    communication_type: "chain"
+    reply_reader:                 # reads what the person meant (2.4.528); routes read `verdict`
+      model: gpt-4o-mini
+      prompt: "Read which one the person chose: answer, approve, hold, revise. 'answer' means they answered the agent's question rather than deciding. Words like 'ok', 'go ahead' or 'looks good' agree with what the agent proposed. 'hold' means anything else: no, not now, wait, or a refusal."
     human_timeout_seconds: 28800   # 8h
     description: "Chief Marketing Officer — high-stakes campaigns, brand crises, budget escalations"
     fallback_on_timeout: true
     fallback_response:
       human_decision: held
       human_message: held_for_review
-    webhook_config:
-      outbound_url: "${HITL_OUTBOUND_URL:http://127.0.0.1:9999/human-notify}"
-      outbound_headers: {Content-Type: "application/json"}
-      outbound_timeout: 30
+      verdict: hold
     human_prompt_template: |
-      CMO call — high-stakes campaign, budget escalation, or brand crisis.
-      Approve only when budget, brand-fit, and timing are sound.
+      CMO call — a campaign budget over the $50K brand ceiling, a brand crisis,
+      or a severe negative-sentiment spike.
+      Budget: reply 'approve' to sign off the spend (the strategist then
+      briefs creative), 'revise' with notes to re-plan, or 'hold' to stop.
+      Crisis / spike: run the response with the team, then reply
+      'crisis_active' (or 'hold') to record your call.
+      Any other reply is recorded and nothing proceeds.
+      If nobody answers within 8 hours, the request waits no longer: its Inbox
+      card closes and the case records that no reply came. Nothing is
+      approved on silence.
     yields:
-      human_message: "string"       # approve | revise | held_for_review
-    inputs:
-      campaign_id: "string"
-      strategy_summary: "string"
-      cmo_briefing: "string"
+      verdict: "string"           # answer | approve | hold | revise
+      human_message: "string"       # approve | revise | hold | crisis_active
     can_call:
       # Budget signed off (approve) OR sent back (revise) → the strategist
       # proceeds / re-plans. A crisis or a hold is recorded to the WORM sink.
       - agent: "campaign_strategist_agent"
-        condition: "calling_agent_response.human_message == 'approve' or calling_agent_response.human_message == 'revise'"
+        condition: "calling_agent_response.verdict == 'approve' or calling_agent_response.verdict == 'revise'"
       - agent: "marketing_audit_logger_agent"
-        condition: "calling_agent_response.human_message == 'held_for_review' or calling_agent_response.human_message == 'hold' or calling_agent_response.human_message == 'crisis_active'"
+        condition: "calling_agent_response.verdict != 'approve' and calling_agent_response.verdict != 'revise' and calling_agent_response.verdict != 'answer'"
+      - agent: campaign_strategist_agent
+        condition: "calling_agent_response.from_agent == 'campaign_strategist_agent' and calling_agent_response.verdict == 'answer'"
+      - agent: brand_guardian_agent
+        condition: "calling_agent_response.from_agent == 'brand_guardian_agent' and calling_agent_response.verdict == 'answer'"
 
   # ────────────────────────────────────────────────────────────
   # marketing_audit_logger_agent — hash-chained WORM audit sink, the terminus of
@@ -1195,7 +1303,7 @@ agents:
     name: "marketing_audit_logger_agent"
     agent_type: "external"
     framework: "custom"
-    communication_type: "execute"
+    communication_type: "chain"
     description: "WORM audit — hash-chains every campaign decision, publish, approval, and held gate. Terminus."
     connector_config:
       sink_type: local_file

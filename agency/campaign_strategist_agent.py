@@ -168,7 +168,7 @@ async def enforce_spend_floor(result: dict, ctx: Any) -> dict[str, Any]:
     total = total_budget_cents(result.get("budget_allocation"),
                                result.get("budget_cents", 0))
     # The CMO already signed the budget off on a resume — PROCEED to creative;
-    # never bounce it back to the CMO gate (that would loop forever over ceiling).
+    # never bounce it back to the CMO step (that would loop forever over ceiling).
     result["requires_cmo_escalation"] = False if cmo_approved else (total > ceiling)
     logger.info(
         f"[strategist] spend floor — total=${total/100:.0f} "
@@ -221,9 +221,11 @@ async def campaign_strategist_agent(llm_response, input_data: dict, context: dic
                               or f"camp-{uuid.uuid4().hex[:10]}")
 
     # A CMO resume means the budget is signed off — proceed to creative rather
-    # than looping back to intel or the CMO gate.
-    hm = str(input_data.get("human_message") or "").strip().lower()
-    fa = str(input_data.get("from_agent") or "")
+    # than looping back to intel or the CMO step.
+    # 2.4.528: the seat's reply_reader puts its reading in `verdict`, and the
+    # seat is named in `source_agent` (from_agent is the agent that asked it).
+    hm = str(input_data.get("verdict") or input_data.get("human_message") or "").strip().lower()
+    fa = str(input_data.get("source_agent") or input_data.get("from_agent") or "")
     cmo_approved = (fa == "cmo_human"
                     and hm in {"approve", "approved", "yes", "ok", "sign", "signed"})
     if cmo_approved:
